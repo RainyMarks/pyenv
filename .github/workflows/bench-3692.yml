@@ -1,0 +1,85 @@
+name: bench-3692
+on:
+  push:
+    branches: [bench/3692-lib]
+
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        realpath: [builtin, readlink]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare trees
+        run: |
+          set -euo pipefail
+          sw_vers; uname -a; sysctl -n machdep.cpu.brand_string; /bin/bash --version | head -1
+          W="$RUNNER_TEMP/w"; mkdir -p "$W/master" "$W/pr" "$W/new"
+          git fetch -q https://github.com/pyenv/pyenv.git master
+          git archive FETCH_HEAD | tar -x -C "$W/master"
+          git archive fdea47d191a9e80f5dcff9bb057d3ce620c22b23 | tar -x -C "$W/pr"
+          git archive HEAD~1 | tar -x -C "$W/new"
+          git clone -q --depth 1 https://github.com/pyenv/pyenv-virtualenv.git "$W/pyenv-virtualenv"
+          git -C "$W/pyenv-virtualenv" log --oneline -1
+          # Build the realpath builtin like Homebrew does, or use the readlink fallback
+          if [ "${{ matrix.realpath }}" = builtin ]; then
+            for v in master pr new; do (cd "$W/$v" && src/configure >/dev/null && make -C src >/dev/null); ls "$W/$v/libexec/pyenv-realpath.dylib"; done
+          fi
+          echo "master: $(git rev-parse FETCH_HEAD)  new: $(git rev-parse HEAD~1)"
+          brew install bash >/dev/null
+          echo "W=$W" >> "$GITHUB_ENV"
+      - name: Timings
+        run: |
+          set -euo pipefail
+          env -i HOME="$HOME" PATH=/usr/bin:/bin W="$W" OUT="$W/results" COUNT=0 \
+            N_SHIM=200 N_INIT=40 N_PROMPT=100 "$(brew --prefix)/bin/bash" .github/bench/bench3.sh
+      - name: zprint kalloc.1024 per shim call
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, subprocess, time
+          W = os.environ["W"]
+
+          def kalloc():
+              out = subprocess.check_output(["sudo", "-n", "zprint", "kalloc.1024"], text=True)
+              total = 0
+              for line in out.splitlines():
+                  p = line.split()
+                  if len(p) >= 7 and p[0] in ("data.kalloc.1024", "data_shared.kalloc.1024"):
+                      total += int(p[6])
+              return total
+
+          def env_for(v):
+              root = f"{W}/roots/{v}-core"
+              return {"HOME": os.environ["HOME"], "PYENV_ROOT": root,
+                      "PATH": f"{root}/shims:{W}/{v}/bin:/usr/bin:/bin"}
+
+          def trial(v, n=300):
+              env = env_for(v)
+              cmd = [f"{env['PYENV_ROOT']}/shims/python3", "-c", "pass"]
+              for _ in range(3):
+                  subprocess.run(cmd, env=env, cwd=f"{W}/proj/none", check=True)
+              time.sleep(0.5)
+              z0 = kalloc(); t0 = time.monotonic()
+              for _ in range(n):
+                  subprocess.run(cmd, env=env, cwd=f"{W}/proj/none", check=True)
+              dt = time.monotonic() - t0; z1 = kalloc()
+              i0 = kalloc(); time.sleep(dt); i1 = kalloc()
+              net = (z1 - z0) - (i1 - i0)
+              print(f"{v:7s} n={n} dt={dt:6.2f}s grow={z1-z0:6d} idle={i1-i0:5d} net/call={net/n:5.2f}", flush=True)
+
+          for rnd, order in enumerate((["master", "pr", "new"], ["new", "pr", "master"]), 1):
+              print(f"round {rnd}")
+              for v in order:
+                  trial(v)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.os }}-${{ matrix.realpath }}
+          path: ${{ env.W }}/results
