@@ -59,9 +59,20 @@ jobs:
               return {"HOME": os.environ["HOME"], "PYENV_ROOT": root,
                       "PATH": f"{root}/shims:{W}/{v}/bin:/usr/bin:/bin"}
 
+          # Baselines: a binary, a script that runs it, a script that runs that script
+          base = {"HOME": os.environ["HOME"], "PATH": "/usr/bin:/bin"}
+          for name, target in (("script1", "/usr/bin/true"), ("script2", f"{W}/script1")):
+              with open(f"{W}/{name}", "w") as f:
+                  f.write(f'#!/usr/bin/env bash\nexec {target} "$@"\n')
+              os.chmod(f"{W}/{name}", 0o755)
+          baselines = {"binary": ["/usr/bin/true"], "script1": [f"{W}/script1"], "script2": [f"{W}/script2"]}
+
           def trial(v, n=300):
-              env = env_for(v)
-              cmd = [f"{env['PYENV_ROOT']}/shims/python3", "-c", "pass"]
+              if v in baselines:
+                  env, cmd = base, baselines[v]
+              else:
+                  env = env_for(v)
+                  cmd = [f"{env['PYENV_ROOT']}/shims/python3", "-c", "pass"]
               for _ in range(3):
                   subprocess.run(cmd, env=env, cwd=f"{W}/proj/none", check=True)
               time.sleep(0.5)
@@ -73,7 +84,8 @@ jobs:
               net = (z1 - z0) - (i1 - i0)
               print(f"{v:7s} n={n} dt={dt:6.2f}s grow={z1-z0:6d} idle={i1-i0:5d} net/call={net/n:5.2f}", flush=True)
 
-          for rnd, order in enumerate((["master", "pr", "new"], ["new", "pr", "master"]), 1):
+          for rnd, order in enumerate((["binary", "script1", "script2", "master", "pr", "new"],
+                                       ["new", "pr", "master", "script2", "script1", "binary"]), 1):
               print(f"round {rnd}")
               for v in order:
                   trial(v)
