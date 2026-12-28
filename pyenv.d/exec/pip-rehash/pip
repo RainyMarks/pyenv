@@ -1,29 +1,58 @@
 #!/usr/bin/env bash
 
-set -e
-[ -n "$PYENV_DEBUG" ] && set -x
+set -euo pipefail
+[ -n "${PYENV_DEBUG:-}" ] && set -x
 
-# Remove pyenv-pip-rehash/libexec from PATH to avoid infinite loops in `pyenv-which` (yyuu/pyenv#146)
-_PATH=":${PATH}:"
-_HERE="$(dirname "${BASH_SOURCE[0]}")" # remove this from PATH
-_PATH="${_PATH//:${_HERE}:/:}"
+# Remove pip-rehash wrapper directory from PATH literally to avoid infinite loops in `pyenv-which` (yyuu/pyenv#146)
+if [[ ${BASH_SOURCE[0]} == */* ]]; then
+  _HERE="${BASH_SOURCE[0]%/*}"
+  _HERE="${_HERE%/}"
+  _HERE="${_HERE:-/}"
+else
+  _HERE="."
+fi
+_PATH=":${PATH:-}:"
+while [[ $_PATH == *":${_HERE}:"* ]]; do
+  _PATH="${_PATH%%":${_HERE}:"*}:${_PATH#*":${_HERE}:"}"
+done
 _PATH="${_PATH#:}"
 _PATH="${_PATH%:}"
-PATH="${_PATH}"
+export PATH="${_PATH}"
 
-PYENV_COMMAND_PATH="$(pyenv-which "${PYENV_REHASH_REAL_COMMAND}")"
-PYENV_BIN_PATH="${PYENV_COMMAND_PATH%/*}"
+PYENV_COMMAND_PATH="${_PYENV_REHASH_COMMAND_PATH:-}"
+unset _PYENV_REHASH_COMMAND_PATH
+if [ -z "$PYENV_COMMAND_PATH" ]; then
+  PYENV_COMMAND_PATH="$(pyenv-which "${PYENV_REHASH_REAL_COMMAND:-${BASH_SOURCE[0]##*/}}")"
+fi
+unset PYENV_REHASH_REAL_COMMAND
 
-export PATH="${PYENV_BIN_PATH}:${PATH}"
+if [ "$PYENV_COMMAND_PATH" -ef "${BASH_SOURCE[0]}" ]; then
+  echo "pyenv: ${PYENV_COMMAND_PATH##*/}: command not found" >&2
+  exit 127
+fi
+
+if [[ $PYENV_COMMAND_PATH == */* ]]; then
+  PYENV_BIN_PATH="${PYENV_COMMAND_PATH%/*}"
+else
+  PYENV_BIN_PATH=""
+fi
+
+if [[ -n ${PYENV_ROOT:-} && $PYENV_BIN_PATH == "${PYENV_ROOT%/}"/* && "${PATH%%:*}" != "$PYENV_BIN_PATH" ]]; then
+  # Only add to $PATH for non-system version.
+  export PATH="${PYENV_BIN_PATH}${PATH:+:${PATH}}"
+fi
 
 STATUS=0
-"$PYENV_COMMAND_PATH" "$@" || STATUS="$?"
+"$PYENV_COMMAND_PATH" ${1+"$@"} || STATUS="$?"
 
 # Run `pyenv-rehash` after a successful installation.
-if [ "$STATUS" == "0" ]; then
-  for piparg in "$@"; do
-    case ${piparg} in
-    "install" | "uninstall" ) pyenv-rehash ; break;;
+if [ "$STATUS" = "0" ]; then
+  for piparg; do
+    case "$piparg" in
+      "install" | "uninstall")
+        pyenv-rehash
+        break
+        ;;
     esac
   done
 fi
