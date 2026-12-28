@@ -5,13 +5,19 @@ fi
 compctl -K _pyenv pyenv
 
 _pyenv() {
-  local words completions
+  emulate -L zsh
+  local -a words
+  local completions pos
   read -cA words
+  read -cn pos
 
-  if [ "${#words}" -eq 2 ]; then
+  if (( pos == 2 )); then
     completions="$(pyenv commands)"
+  elif (( pos > 2 )); then
+    completions="$(pyenv completions "${(@)words[2,pos-1]}")"
   else
-    completions="$(pyenv completions ${words[2,-2]})"
+    reply=()
+    return 0
   fi
 
   reply=(${(ps:\n:)completions})

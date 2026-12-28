@@ -169,3 +169,96 @@ my dir
 OUT
 }
 
+@test "zsh completion handles ksh_arrays, sh_word_split, glob_subst, and mid-line cursor" {
+  command -v zsh >/dev/null || skip "-- zsh not installed"
+
+  mkdir -p "${PYENV_ROOT}/versions/3.12.0" "${PYENV_ROOT}/shims" "${PYENV_TEST_DIR}/work"
+  touch "${PYENV_ROOT}/shims/python" "${PYENV_ROOT}/shims/foo[12]" "${PYENV_ROOT}/shims/my tool"
+  chmod +x "${PYENV_ROOT}/shims/python" "${PYENV_ROOT}/shims/foo[12]" "${PYENV_ROOT}/shims/my tool"
+  touch "${PYENV_TEST_DIR}/work/foo1" "${PYENV_TEST_DIR}/work/foo2"
+  create_command "pyenv-hello" "#!$BASH
+# provide pyenv completions
+if [[ \$1 = --complete ]]; then
+  shift 1
+  for arg; do printf '%s\n' \"\$arg\"; done
+fi"
+  cd "${PYENV_TEST_DIR}/work"
+
+  run zsh -dfc 'source "$1/completions/pyenv.zsh"' _ "${_PYENV_INSTALL_PREFIX}"
+  assert_success ""
+
+  local mode
+  for mode in default ksh; do
+    run zsh -dfi -o no_monitor -o no_zle -c '
+      if [[ "$2" == "ksh" ]]; then
+        setopt ksh_arrays sh_word_split glob_subst
+      fi
+      source "$1/completions/pyenv.zsh"
+
+      read() {
+        emulate -L zsh
+        if [[ "$1" == "-cA" ]]; then
+          eval "$2=(\"\${TEST_WORDS[@]}\")"
+        elif [[ "$1" == "-cn" ]]; then
+          eval "$2=\$TEST_POS"
+        fi
+      }
+
+      has_reply() {
+        emulate -L zsh
+        local expected="$1" item
+        for item in "${reply[@]}"; do
+          [[ "$item" == "$expected" ]] && return 0
+        done
+        return 1
+      }
+
+      TEST_WORDS=(pyenv lo 3.12.0)
+      TEST_POS=2
+      _pyenv
+      has_reply "local" || { echo "missing local"; exit 1; }
+      ! has_reply "--help" || { echo "unexpected --help"; exit 1; }
+
+      TEST_WORDS=(pyenv do "" python)
+      TEST_POS=3
+      _pyenv
+      has_reply "3.12.0" || { echo "missing 3.12.0"; exit 1; }
+      has_reply "system" || { echo "missing system"; exit 1; }
+      ! has_reply "--environment" || { echo "unexpected --environment"; exit 1; }
+
+      TEST_WORDS=(pyenv do 3.12.0 "")
+      TEST_POS=4
+      _pyenv
+      has_reply "--environment" || { echo "missing --environment"; exit 1; }
+      has_reply "python" || { echo "missing python"; exit 1; }
+      ! has_reply "3.12.0" || { echo "unexpected 3.12.0"; exit 1; }
+
+      TEST_WORDS=(pyenv)
+      TEST_POS=1
+      _pyenv
+      (( ${#reply[@]} == 0 )) || { echo "expected empty reply for pos=1"; exit 1; }
+
+      TEST_WORDS=(pyenv hello "my dir" "")
+      TEST_POS=4
+      _pyenv
+      has_reply "my dir" || { echo "missing my dir"; exit 1; }
+      ! has_reply "my" || { echo "unexpected split my"; exit 1; }
+
+      TEST_WORDS=(pyenv which "")
+      TEST_POS=3
+      _pyenv
+      has_reply "foo[12]" || { echo "missing foo[12]"; exit 1; }
+      has_reply "my tool" || { echo "missing my tool"; exit 1; }
+      ! has_reply "foo1" || { echo "unexpected glob foo1"; exit 1; }
+
+      if [[ "$2" == "ksh" ]]; then
+        [[ -o ksh_arrays && -o sh_word_split && -o glob_subst ]] || { echo "options mutated"; exit 1; }
+      fi
+      echo ok
+    ' _ "${_PYENV_INSTALL_PREFIX}" "$mode" </dev/null
+    assert_success
+    assert_line "ok"
+  done
+}
+
+@test "pwsh completion handles multi-arg, literal prefix, regex metachars, compound lines, and Matches" {
