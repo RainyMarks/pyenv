@@ -1,16 +1,25 @@
 _pyenv() {
   COMPREPLY=()
-  local word="${COMP_WORDS[COMP_CWORD]}"
+  local word="${COMP_WORDS[COMP_CWORD]:-}"
+  local completions=""
 
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=( $(compgen -W "$(pyenv commands)" -- "$word") )
+    completions="$(pyenv commands)" || true
+  elif [ "$COMP_CWORD" -gt 1 ]; then
+    local words=("${COMP_WORDS[@]:1:COMP_CWORD-1}")
+    if [ "${#words[@]}" -gt 0 ]; then
+      completions="$(pyenv completions "${words[@]}")" || true
+    fi
   else
-    local words=("${COMP_WORDS[@]}")
-    unset words[0]
-    unset words[$COMP_CWORD]
-    local completions=$(pyenv completions "${words[@]}")
-    COMPREPLY=( $(compgen -W "$completions" -- "$word") )
+    return 0
   fi
+
+  local item
+  while IFS= read -r item; do
+    if [[ -n "$item" && "$item" == "$word"* ]]; then
+      COMPREPLY+=("$item")
+    fi
+  done <<< "$completions"
 }
 
 complete -F _pyenv pyenv
