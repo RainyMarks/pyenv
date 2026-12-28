@@ -214,3 +214,107 @@ SH
     "${PYENV_ROOT}/pyenv.d/exec/pip-rehash/pip" install example
   assert_failure
 }
+
+assert_rehashes() {
+  local shim="$1"
+  shift
+  create_alt_executable "$shim"
+  rm -f "${PYENV_ROOT}/shims/${shim}"
+  run command -v "$shim" 2> /dev/null
+  assert_failure
+  run pyenv-exec "$@"
+  assert_success
+  run command -v "$shim" 2> /dev/null
+  assert_success
+}
+
+assert_does_not_rehash() {
+  local shim="$1"
+  shift
+  create_alt_executable "$shim"
+  rm -f "${PYENV_ROOT}/shims/${shim}"
+  run command -v "$shim" 2> /dev/null
+  assert_failure
+  run pyenv-exec "$@"
+  assert_success "real=<unset> path=<unset>"
+  run command -v "$shim" 2> /dev/null
+  assert_failure
+}
+
+@test "pip-rehash triggered for free-threaded pip, easy_install, and python variants" {
+  export PYENV_VERSION="3.13.0t"
+  copy_src_pyenvd
+
+  local cmd
+  for cmd in pip3.13t pip3.14t easy_install3.13t python3.13t pypy3; do
+    create_alt_executable "$cmd"
+  done
+
+  assert_rehashes "ex_pip313t" pip3.13t install ex_pip313t
+  assert_rehashes "ex_pip314t" pip3.14t install ex_pip314t
+  assert_rehashes "ex_ei313t" easy_install3.13t ex_ei313t
+  assert_rehashes "ex_py313t" python3.13t -m pip install ex_py313t
+  assert_rehashes "ex_pypy3" pypy3 -m pip install ex_pypy3
+}
+
+@test "pip-rehash triggered for python -m pip option variations" {
+  export PYENV_VERSION="3.7.14"
+  create_alt_executable "python"
+  copy_src_pyenvd
+
+  assert_rehashes "ex_attached" python -mpip install ex_attached
+  assert_rehashes "ex_bundled" python -um pip install ex_bundled
+  assert_rehashes "ex_bundled_attached" python -umpip install ex_bundled_attached
+  assert_rehashes "ex_flags" python -E -s -m pip install ex_flags
+  assert_rehashes "ex_W_sep" python -W ignore -m pip install ex_W_sep
+  assert_rehashes "ex_W_att" python -Wignore -m pip install ex_W_att
+  assert_rehashes "ex_X_sep" python -X utf8 -m pip install ex_X_sep
+  assert_rehashes "ex_X_att" python -Ximporttime -m pip install ex_X_att
+  assert_rehashes "ex_pyc_sep" python --check-hash-based-pycs always -m pip install ex_pyc_sep
+  assert_rehashes "ex_pyc_eq" python --check-hash-based-pycs=always -m pip install ex_pyc_eq
+
+  # Verify uninstall removes stale shim via pyenv-rehash.
+  rm -f "${PYENV_ROOT}/versions/3.7.14/bin/ex_attached"
+  run pyenv-exec python -mpip uninstall -y ex_attached
+  assert_success
+  run command -v ex_attached 2> /dev/null
+  assert_failure
+}
+
+@test "pip-rehash does not hijack non-Python commands with -m pip arguments" {
+  export PYENV_VERSION="3.7.14"
+  create_alt_executable "ansible" <<'SH'
+printf 'real=%s path=%s\n' "${PYENV_REHASH_REAL_COMMAND-<unset>}" "${_PYENV_REHASH_COMMAND_PATH-<unset>}"
+SH
+  copy_src_pyenvd
+
+  create_alt_executable "ex_ansible"
+  run command -v ex_ansible 2> /dev/null
+  assert_failure
+  run pyenv-exec ansible all -m pip -a install
+  assert_success "real=<unset> path=<unset>"
+  run command -v ex_ansible 2> /dev/null
+  assert_failure
+}
+
+@test "pip-rehash ignores -m pip after -c, --, -, script, or non-pip module" {
+  export PYENV_VERSION="3.7.14"
+  create_alt_executable "python" <<'SH'
+printf 'real=%s path=%s\n' "${PYENV_REHASH_REAL_COMMAND-<unset>}" "${_PYENV_REHASH_COMMAND_PATH-<unset>}"
+SH
+  copy_src_pyenvd
+
+  assert_does_not_rehash "ex_c" python -c " -m pip " install
+  assert_does_not_rehash "ex_uc" python -uc " -m pip " install
+  assert_does_not_rehash "ex_c_att" python "-c -m pip " install
+  assert_does_not_rehash "ex_script" python script.py -m pip install
+  assert_does_not_rehash "ex_ddash" python -- -m pip install
+  assert_does_not_rehash "ex_stdin" python - -m pip install
+  assert_does_not_rehash "ex_W_m" python -W -m pip install
+  assert_does_not_rehash "ex_other_mod" python -m pipenv install
+  assert_does_not_rehash "ex_other_att" python -mpipenv install
+  assert_does_not_rehash "ex_version" python -V -m pip install
+  assert_does_not_rehash "ex_empty_arg" python "" -m pip install
+  assert_does_not_rehash "ex_trailing_m" python -m
+  assert_does_not_rehash "ex_trailing_W" python -W
+}
